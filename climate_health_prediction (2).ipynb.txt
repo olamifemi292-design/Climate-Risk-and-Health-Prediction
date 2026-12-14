@@ -1,0 +1,304 @@
+{
+  "cells": [
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "# Climate Risk and Health Prediction\n",
+        "**Author:** Aina Olanrewaju James (`INC-2026-025262`)\n",
+        "**Program:** Digital SkillUp Africa \u2014 Data Science and ML (DSA 2.0)"
+      ]
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 1. Imports & Data Loading"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "import numpy as np\n",
+        "import pandas as pd\n",
+        "import matplotlib.pyplot as plt\n",
+        "import seaborn as sns\n",
+        "\n",
+        "from sklearn.model_selection import train_test_split, StratifiedKFold, cross_validate, RandomizedSearchCV\n",
+        "from sklearn.compose import ColumnTransformer\n",
+        "from sklearn.pipeline import Pipeline\n",
+        "from sklearn.impute import SimpleImputer\n",
+        "from sklearn.preprocessing import OneHotEncoder, StandardScaler\n",
+        "from sklearn.linear_model import LogisticRegression\n",
+        "from sklearn.ensemble import RandomForestClassifier, HistGradientBoostingClassifier\n",
+        "from sklearn.metrics import (\n",
+        "    roc_auc_score, average_precision_score, f1_score,\n",
+        "    classification_report, ConfusionMatrixDisplay, RocCurveDisplay\n",
+        ")\n",
+        "\n",
+        "train_df = pd.read_csv(\"Train (1).csv\")\n",
+        "test_df = pd.read_csv(\"Test.csv\")\n",
+        "\n",
+        "print(f\"Train shape: {train_df.shape} | Test shape: {test_df.shape}\")\n",
+        "train_df.head()"
+      ],
+      "execution_count": null,
+      "outputs": []
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 2. Exploratory Data Analysis (EDA) & Visualisations"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "target_col = \"is_climate_sensitive\"\n",
+        "print(\"Target Distribution:\\n\", train_df[target_col].value_counts(normalize=True).round(4))\n",
+        "\n",
+        "eda_df = train_df.copy()\n",
+        "eda_df[\"deathdate\"] = pd.to_datetime(eda_df[\"deathdate\"], errors=\"coerce\")\n",
+        "eda_df[\"month\"] = eda_df[\"deathdate\"].dt.month\n",
+        "\n",
+        "fig, axes = plt.subplots(2, 2, figsize=(15, 10))\n",
+        "sns.countplot(data=eda_df, x=target_col, ax=axes[0, 0], palette=\"viridis\")\n",
+        "axes[0, 0].set_title(\"Target Distribution: Climate-Sensitive Mortality\")\n",
+        "\n",
+        "sns.boxplot(data=eda_df, x=target_col, y=\"age\", ax=axes[0, 1], palette=\"Set2\")\n",
+        "axes[0, 1].set_title(\"Age Distribution vs. Climate Sensitivity\")\n",
+        "\n",
+        "monthly_rate = eda_df.groupby(\"month\")[target_col].mean()\n",
+        "monthly_rate.plot(kind=\"line\", marker=\"o\", ax=axes[1, 0], color=\"crimson\")\n",
+        "axes[1, 0].set_title(\"Climate-Sensitive Mortality Rate by Month\")\n",
+        "axes[1, 0].set_xlabel(\"Month\")\n",
+        "axes[1, 0].set_ylabel(\"Proportion Climate-Sensitive\")\n",
+        "axes[1, 0].grid(True, alpha=0.3)\n",
+        "\n",
+        "sns.barplot(data=eda_df, x=\"zone\", y=target_col, ax=axes[1, 1], palette=\"coolwarm\")\n",
+        "axes[1, 1].set_title(\"Climate-Sensitive Mortality Rate by Zone\")\n",
+        "\n",
+        "plt.tight_layout()\n",
+        "plt.show()\n",
+        "\n",
+        "plt.figure(figsize=(8, 6))\n",
+        "sns.scatterplot(\n",
+        "    data=eda_df, x=\"longitude\", y=\"latitude\", hue=target_col,\n",
+        "    alpha=0.6, palette={0: \"steelblue\", 1: \"darkorange\"}\n",
+        ")\n",
+        "plt.title(\"Geographic Distribution of Mortality Records by Climate Sensitivity\")\n",
+        "plt.grid(True, alpha=0.3)\n",
+        "plt.show()"
+      ],
+      "execution_count": null,
+      "outputs": []
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 3. Spatiotemporal & Weather Feature Engineering"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "def engineer_climate_features(df, loc_stats=None):\n",
+        "    X = df.copy()\n",
+        "    eps = 1e-5\n",
+        "\n",
+        "    dt = pd.to_datetime(X[\"deathdate\"], errors=\"coerce\")\n",
+        "    X[\"death_year\"] = dt.dt.year\n",
+        "    X[\"death_month\"] = dt.dt.month\n",
+        "    X[\"death_dayofyear\"] = dt.dt.dayofyear\n",
+        "    X[\"month_sin\"] = np.sin(2 * np.pi * X[\"death_month\"] / 12.0)\n",
+        "    X[\"month_cos\"] = np.cos(2 * np.pi * X[\"death_month\"] / 12.0)\n",
+        "    X[\"doy_sin\"] = np.sin(2 * np.pi * X[\"death_dayofyear\"] / 365.25)\n",
+        "    X[\"doy_cos\"] = np.cos(2 * np.pi * X[\"death_dayofyear\"] / 365.25)\n",
+        "\n",
+        "    X[\"temp_diurnal_range\"] = X[\"max_temperature\"] - X[\"min_temperature\"]\n",
+        "    X[\"temp_skew_to_max\"] = (X[\"max_temperature\"] - X[\"avg_temperature\"]) / (X[\"temp_diurnal_range\"] + eps)\n",
+        "    X[\"heat_precip_index\"] = X[\"avg_temperature\"] * np.log1p(X[\"precipitation\"].clip(lower=0))\n",
+        "    X[\"is_rainy_record\"] = (X[\"precipitation\"] > 0).astype(int)\n",
+        "\n",
+        "    X[\"is_child_under_5\"] = (X[\"age\"] < 5).astype(int)\n",
+        "    X[\"is_elderly_65_plus\"] = (X[\"age\"] >= 65).astype(int)\n",
+        "\n",
+        "    if loc_stats is None:\n",
+        "        loc_stats = X.groupby(\"location\")[[\"avg_temperature\", \"precipitation\"]].mean().rename(\n",
+        "            columns={\"avg_temperature\": \"loc_mean_temp\", \"precipitation\": \"loc_mean_precip\"}\n",
+        "        )\n",
+        "    X = X.merge(loc_stats, on=\"location\", how=\"left\")\n",
+        "    X[\"temp_anomaly_vs_loc\"] = X[\"avg_temperature\"] - X[\"loc_mean_temp\"]\n",
+        "    X[\"precip_anomaly_vs_loc\"] = X[\"precipitation\"] - X[\"loc_mean_precip\"]\n",
+        "\n",
+        "    X = X.drop(columns=[\"deathdate\"])\n",
+        "    return X, loc_stats\n",
+        "\n",
+        "train_feat, location_baselines = engineer_climate_features(train_df)\n",
+        "test_feat, _ = engineer_climate_features(test_df, loc_stats=location_baselines)"
+      ],
+      "execution_count": null,
+      "outputs": []
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 4. Train/Validation Split & Preprocessing Pipeline"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "X = train_feat.drop(columns=[\"ID\", target_col])\n",
+        "y = train_feat[target_col]\n",
+        "X_submission = test_feat.drop(columns=[\"ID\"])\n",
+        "\n",
+        "X_train, X_val, y_train, y_val = train_test_split(\n",
+        "    X, y, test_size=0.2, random_state=42, stratify=y\n",
+        ")\n",
+        "\n",
+        "cat_cols = [\"zone\", \"gender\", \"location\"]\n",
+        "num_cols = [c for c in X_train.columns if c not in cat_cols]\n",
+        "\n",
+        "numeric_transformer = Pipeline(steps=[\n",
+        "    (\"imputer\", SimpleImputer(strategy=\"median\")),\n",
+        "    (\"scaler\", StandardScaler())\n",
+        "])\n",
+        "\n",
+        "categorical_transformer = Pipeline(steps=[\n",
+        "    (\"imputer\", SimpleImputer(strategy=\"most_frequent\")),\n",
+        "    (\"onehot\", OneHotEncoder(handle_unknown=\"ignore\"))\n",
+        "])\n",
+        "\n",
+        "preprocessor = ColumnTransformer(\n",
+        "    transformers=[\n",
+        "        (\"num\", numeric_transformer, num_cols),\n",
+        "        (\"cat\", categorical_transformer, cat_cols)\n",
+        "    ]\n",
+        ")"
+      ],
+      "execution_count": null,
+      "outputs": []
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 5. Cross-Validated Model Comparison"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "models = {\n",
+        "    \"Logistic Regression (Baseline)\": LogisticRegression(max_iter=1000, class_weight=\"balanced\", random_state=42),\n",
+        "    \"Random Forest\": RandomForestClassifier(n_estimators=200, class_weight=\"balanced\", n_jobs=-1, random_state=42),\n",
+        "    \"HistGradientBoosting\": HistGradientBoostingClassifier(class_weight=\"balanced\", random_state=42)\n",
+        "}\n",
+        "\n",
+        "cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)\n",
+        "scoring = {\"roc_auc\": \"roc_auc\", \"pr_auc\": \"average_precision\", \"f1\": \"f1\"}\n",
+        "\n",
+        "results = []\n",
+        "for name, model in models.items():\n",
+        "    pipe = Pipeline(steps=[(\"preprocessor\", preprocessor), (\"model\", model)])\n",
+        "    scores = cross_validate(pipe, X_train, y_train, cv=cv, scoring=scoring, n_jobs=-1)\n",
+        "    results.append({\n",
+        "        \"Model\": name,\n",
+        "        \"CV ROC-AUC\": f\"{scores['test_roc_auc'].mean():.4f} \u00b1 {scores['test_roc_auc'].std():.4f}\",\n",
+        "        \"CV PR-AUC\": f\"{scores['test_pr_auc'].mean():.4f} \u00b1 {scores['test_pr_auc'].std():.4f}\",\n",
+        "        \"CV F1\": f\"{scores['test_f1'].mean():.4f} \u00b1 {scores['test_f1'].std():.4f}\"\n",
+        "    })\n",
+        "\n",
+        "display(pd.DataFrame(results))"
+      ],
+      "execution_count": null,
+      "outputs": []
+    },
+    {
+      "cell_type": "markdown",
+      "metadata": {},
+      "source": [
+        "## 6. Hyperparameter Tuning, Evaluation & Test Set Predictions"
+      ]
+    },
+    {
+      "cell_type": "code",
+      "metadata": {},
+      "source": [
+        "best_pipe = Pipeline(steps=[\n",
+        "    (\"preprocessor\", preprocessor),\n",
+        "    (\"model\", HistGradientBoostingClassifier(class_weight=\"balanced\", random_state=42))\n",
+        "])\n",
+        "\n",
+        "param_dist = {\n",
+        "    \"model__learning_rate\": [0.02, 0.05, 0.1],\n",
+        "    \"model__max_iter\": [150, 300, 500],\n",
+        "    \"model__max_leaf_nodes\": [15, 31, 63],\n",
+        "    \"model__min_samples_leaf\": [15, 30, 50],\n",
+        "    \"model__l2_regularization\": [0.0, 1.0, 5.0]\n",
+        "}\n",
+        "\n",
+        "search = RandomizedSearchCV(\n",
+        "    best_pipe, param_distributions=param_dist, n_iter=15,\n",
+        "    scoring=\"roc_auc\", cv=5, random_state=42, n_jobs=-1\n",
+        ")\n",
+        "search.fit(X_train, y_train)\n",
+        "\n",
+        "print(\"Best Parameters:\", search.best_params_)\n",
+        "final_model = search.best_estimator_\n",
+        "\n",
+        "y_pred = final_model.predict(X_val)\n",
+        "y_proba = final_model.predict_proba(X_val)[:, 1]\n",
+        "\n",
+        "print(f\"Validation ROC-AUC: {roc_auc_score(y_val, y_proba):.4f}\")\n",
+        "print(f\"Validation PR-AUC:  {average_precision_score(y_val, y_proba):.4f}\")\n",
+        "print(f\"Validation F1:      {f1_score(y_val, y_pred):.4f}\\n\")\n",
+        "print(classification_report(y_val, y_pred))\n",
+        "\n",
+        "fig, axes = plt.subplots(1, 2, figsize=(12, 5))\n",
+        "ConfusionMatrixDisplay.from_predictions(y_val, y_pred, ax=axes[0], cmap=\"Blues\")\n",
+        "axes[0].set_title(\"Validation Confusion Matrix\")\n",
+        "RocCurveDisplay.from_predictions(y_val, y_proba, ax=axes[1])\n",
+        "axes[1].set_title(\"Validation ROC Curve\")\n",
+        "plt.tight_layout()\n",
+        "plt.show()\n",
+        "\n",
+        "final_model.fit(X, y)\n",
+        "test_probs = final_model.predict_proba(X_submission)[:, 1]\n",
+        "test_preds = final_model.predict(X_submission)\n",
+        "\n",
+        "submission = pd.DataFrame({\n",
+        "    \"ID\": test_df[\"ID\"],\n",
+        "    \"is_climate_sensitive_prob\": test_probs,\n",
+        "    \"is_climate_sensitive\": test_preds\n",
+        "})\n",
+        "submission.to_csv(\"climate_health_predictions.csv\", index=False)\n",
+        "print(\"Saved predictions to climate_health_predictions.csv\")"
+      ],
+      "execution_count": null,
+      "outputs": []
+    }
+  ],
+  "metadata": {
+    "kernelspec": {
+      "display_name": "Python 3",
+      "language": "python",
+      "name": "python3"
+    },
+    "language_info": {
+      "name": "python",
+      "version": "3.10.0"
+    }
+  },
+  "nbformat": 4,
+  "nbformat_minor": 4
+}
